@@ -203,11 +203,120 @@ class HNSWIndex(BaseIndex):
             return 1.0 - score
         return score
 
-    # Placeholder methods for incremental development
-    def insert(self, vector_id: int, vector=None) -> None:
-        pass
+    def _search_layer(
+        self,
+        query_vector: np.ndarray,
+        entry_points: List[int],
+        num_closest: int,
+        layer: int
+    ) -> List[int]:
+        """Greedy search for nearest neighbors at a specific layer."""
+        visited = set(entry_points)
+        candidates = []
+        for ep in entry_points:
+            dist = self._distance_to_query(ep, query_vector)
+            heapq.heappush(candidates, (dist, ep))
+
+        working_set = [(-dist, ep) for dist, ep in candidates]
+        heapq.heapify(working_set)
+
+        while candidates:
+            current_dist, current_id = heapq.heappop(candidates)
+            if len(working_set) >= num_closest and current_dist > -working_set[0][0]:
+                break
+
+            if current_id in self.nodes:
+                node = self.nodes[current_id]
+                if layer < len(node.neighbors):
+                    for neighbor_id in node.neighbors[layer]:
+                        if neighbor_id in visited:
+                            continue
+                        visited.add(neighbor_id)
+                        neighbor_dist = self._distance_to_query(neighbor_id, query_vector)
+                        if len(working_set) < num_closest or neighbor_dist < -working_set[0][0]:
+                            heapq.heappush(candidates, (neighbor_dist, neighbor_id))
+                            heapq.heappush(working_set, (-neighbor_dist, neighbor_id))
+                            if len(working_set) > num_closest:
+                                heapq.heappop(working_set)
+
+        return [vec_id for _, vec_id in working_set]
+
+    def _select_neighbors(
+        self,
+        vector_id: int,
+        candidates: List[int],
+        num_neighbors: int
+    ) -> List[int]:
+        """Select the best neighbors from a list of candidates."""
+        if not candidates:
+            return []
+        distances = []
+        for cand_id in candidates:
+            if cand_id == vector_id:
+                continue
+            dist = self._distance(vector_id, cand_id)
+            distances.append((dist, cand_id))
+        distances.sort(key=lambda x: x[0])
+        return [cand_id for _, cand_id in distances[:num_neighbors]]
+
+    def insert(self, vector_id: int, vector: Optional[np.ndarray] = None) -> None:
+        """Insert a vector into the HNSW index."""
+        if vector_id in self.nodes:
+            return
+
+        node_layer = self._get_random_layer()
+        node = HNSWNode(vector_id=vector_id, layer=node_layer)
+        self.nodes[vector_id] = node
+
+        if self.entry_point is None:
+            self.entry_point = vector_id
+            self.max_layer = node_layer
+            return
+
+        current_entry = [self.entry_point]
+
+        for layer in range(self.max_layer, node_layer, -1):
+            current_entry = self._search_layer(
+                self.vector_store.get_vector(vector_id),
+                current_entry, num_closest=1, layer=layer,
+            )
+
+        for layer in range(min(node_layer, self.max_layer), -1, -1):
+            candidates = self._search_layer(
+                self.vector_store.get_vector(vector_id),
+                current_entry, num_closest=self.ef_construction, layer=layer,
+            )
+            max_neighbors = self.M0 if layer == 0 else self.M
+            neighbors = self._select_neighbors(vector_id, candidates, max_neighbors)
+
+            if layer < len(node.neighbors):
+                node.neighbors[layer] = set(neighbors)
+            else:
+                while len(node.neighbors) <= layer:
+                    node.neighbors.append(set())
+                node.neighbors[layer] = set(neighbors)
+
+            for neighbor_id in neighbors:
+                if neighbor_id in self.nodes:
+                    neighbor_node = self.nodes[neighbor_id]
+                    if layer < len(neighbor_node.neighbors):
+                        neighbor_node.neighbors[layer].add(vector_id)
+                        if len(neighbor_node.neighbors[layer]) > max_neighbors:
+                            pruned = self._select_neighbors(
+                                neighbor_id, list(neighbor_node.neighbors[layer]), max_neighbors,
+                            )
+                            neighbor_node.neighbors[layer] = set(pruned)
+
+            current_entry = candidates
+
+        if node_layer > self.max_layer:
+            self.entry_point = vector_id
+            self.max_layer = node_layer
+
+        logger.debug(f"Inserted vector {vector_id} at layer {node_layer}")
 
     def search(self, query_vector, top_k, **kwargs):
+        """Placeholder search - will be implemented next."""
         return []
 
     def delete(self, vector_id: int) -> bool:
