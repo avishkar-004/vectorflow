@@ -1,0 +1,226 @@
+"""
+================================================================================
+FILE: hnsw.py
+PURPOSE: Hierarchical Navigable Small World (HNSW) Graph Index
+================================================================================
+
+This module implements the HNSW algorithm, a state-of-the-art approximate
+nearest neighbor (ANN) search algorithm that provides:
+- O(log n) search complexity (vs O(n) for brute force)
+- High recall (95%+ compared to exact search)
+- Efficient insertion (O(log n))
+- Handles millions of vectors with <100ms query latency
+
+WHAT IS HNSW?
+-------------
+HNSW is a graph-based algorithm that builds a multi-layer navigation structure:
+
+1. LAYERED STRUCTURE:
+   - Layer 0 (bottom): Contains ALL vectors
+   - Layer 1: Contains ~50% of vectors from Layer 0
+   - Layer 2: Contains ~50% of vectors from Layer 1
+   - ...continues until top layer has just a few vectors
+
+2. SMALL WORLD GRAPHS:
+   - Each vector is connected to its M nearest neighbors
+   - Creates "shortcuts" through the vector space
+   - Allows greedy search to quickly find approximate nearest neighbors
+
+3. HIERARCHICAL NAVIGATION:
+   - Start at top layer (sparse, fast to traverse)
+   - Greedily move to nearest neighbor at current layer
+   - When stuck, descend to next layer (more dense, more accurate)
+   - Repeat until reaching Layer 0
+   - Return top-k nearest neighbors
+
+VISUAL ANALOGY:
+---------------
+Think of HNSW like a highway system:
+- Top layers = Interstate highways (few connections, fast travel, covers long distances)
+- Middle layers = State highways (more connections, moderate speed)
+- Bottom layer = Local streets (all destinations, precise but slower)
+
+When navigating, you:
+1. Start on interstate to quickly get to the right city
+2. Exit to state highway to get to right neighborhood
+3. Use local streets to reach exact destination
+
+KEY PARAMETERS:
+---------------
+M (max connections per layer):
+  - Default: 16
+  - Higher M = better recall, more memory, slower insertion
+  - Lower M = worse recall, less memory, faster insertion
+
+ef_construction (search width during building):
+  - Default: 200
+  - Higher = better index quality, slower building
+  - Lower = worse index quality, faster building
+
+ef_search (search width during query):
+  - Default: 50
+  - Higher = better recall, slower search
+  - Lower = worse recall, faster search
+
+COMPLEXITY:
+-----------
+- Build: O(n * log n * M * ef_construction) where n = number of vectors
+- Insert: O(log n * M * ef_construction)
+- Search: O(log n * ef_search)
+- Memory: O(n * M * log n)
+
+ALGORITHM SOURCE:
+-----------------
+Based on paper: "Efficient and robust approximate nearest neighbor search
+using Hierarchical Navigable Small World graphs" by Malkov & Yashunin (2018)
+
+================================================================================
+"""
+
+import numpy as np
+import heapq
+import random
+from typing import List, Tuple, Set, Optional, Dict, Any
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from vectorflow.index.base import BaseIndex
+from vectorflow.index.distance import get_distance_function, is_similarity_metric
+from vectorflow.storage.vector_store import VectorStore
+from vectorflow.utils.logger import get_logger
+from vectorflow.utils.metrics import timer
+
+logger = get_logger(__name__)
+
+
+# ============================================================================
+# DATA STRUCTURES
+# ============================================================================
+
+@dataclass
+class HNSWNode:
+    """
+    Represents a single node (vector) in the HNSW graph.
+
+    STRUCTURE:
+    ----------
+    Each node exists at multiple layers of the graph. At each layer, it's
+    connected to up to M other nodes (its neighbors).
+
+    Attributes:
+        vector_id: Internal ID of the vector in VectorStore
+        layer: Highest layer this node appears in (0 = bottom layer only)
+        neighbors: List of sets, one set per layer containing neighbor IDs
+    """
+    vector_id: int
+    layer: int
+    neighbors: List[Set[int]] = field(default_factory=list)
+
+    def __post_init__(self):
+        """Initialize neighbor sets for all layers after object creation."""
+        if not self.neighbors:
+            self.neighbors = [set() for _ in range(self.layer + 1)]
+
+
+# ============================================================================
+# HNSW INDEX IMPLEMENTATION
+# ============================================================================
+
+class HNSWIndex(BaseIndex):
+    """
+    Hierarchical Navigable Small World graph index for fast ANN search.
+
+    Attributes:
+        vector_store: Storage for actual vector data
+        M: Maximum number of neighbors per node per layer
+        M0: Maximum neighbors for layer 0 (usually 2*M)
+        ef_construction: Size of dynamic candidate list during construction
+        ml: Layer assignment probability parameter
+        metric: Distance metric to use
+        entry_point: Vector ID of the top-level entry point
+        max_layer: Highest layer currently in the graph
+        nodes: Dictionary mapping vector_id -> HNSWNode
+    """
+
+    def __init__(
+        self,
+        vector_store: VectorStore,
+        M: int = 16,
+        ef_construction: int = 200,
+        ef_search: int = 50,
+        metric: str = "cosine",
+        ml: float = 1.0 / np.log(2.0),
+    ):
+        """
+        Initialize HNSW index.
+
+        Args:
+            vector_store: VectorStore instance containing vectors
+            M: Max connections per layer (except layer 0)
+            ef_construction: Dynamic candidate list size during insertion
+            ef_search: Default search width (can override per query)
+            metric: Distance metric ('cosine', 'euclidean', 'dot')
+            ml: Layer assignment parameter (controls layer distribution)
+        """
+        self.vector_store = vector_store
+        self.M = M
+        self.M0 = 2 * M
+        self.ef_construction = ef_construction
+        self.ef_search = ef_search
+        self.ml = ml
+        self.metric = metric.lower()
+
+        self.distance_fn = get_distance_function(self.metric, batch=False)
+        self._is_similarity = is_similarity_metric(self.metric)
+
+        self.entry_point: Optional[int] = None
+        self.max_layer: int = -1
+        self.nodes: Dict[int, HNSWNode] = {}
+
+        logger.info(
+            f"Initialized HNSW index: M={M}, M0={self.M0}, "
+            f"ef_construction={ef_construction}, metric={metric}"
+        )
+
+    def _get_random_layer(self) -> int:
+        """Randomly select which layer a new node should be inserted into."""
+        return int(-np.log(random.random()) * self.ml)
+
+    def _distance(self, vec_id_1: int, vec_id_2: int) -> float:
+        """Compute distance between two vectors by their IDs."""
+        vec1 = self.vector_store.get_vector(vec_id_1)
+        vec2 = self.vector_store.get_vector(vec_id_2)
+        score = self.distance_fn(vec1, vec2)
+        if self._is_similarity:
+            return 1.0 - score
+        return score
+
+    def _distance_to_query(self, vec_id: int, query_vector: np.ndarray) -> float:
+        """Compute distance from a vector ID to a query vector."""
+        vec = self.vector_store.get_vector(vec_id)
+        score = self.distance_fn(vec, query_vector)
+        if self._is_similarity:
+            return 1.0 - score
+        return score
+
+    # Placeholder methods for incremental development
+    def insert(self, vector_id: int, vector=None) -> None:
+        pass
+
+    def search(self, query_vector, top_k, **kwargs):
+        return []
+
+    def delete(self, vector_id: int) -> bool:
+        return False
+
+    def save(self, filepath: str) -> None:
+        pass
+
+    def load(self, filepath: str) -> None:
+        pass
+
+    def get_stats(self) -> Dict[str, Any]:
+        return {"num_nodes": len(self.nodes), "num_layers": self.max_layer + 1}
+
+    def __len__(self) -> int:
+        return len(self.nodes)
