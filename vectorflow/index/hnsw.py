@@ -315,9 +315,60 @@ class HNSWIndex(BaseIndex):
 
         logger.debug(f"Inserted vector {vector_id} at layer {node_layer}")
 
-    def search(self, query_vector, top_k, **kwargs):
-        """Placeholder search - will be implemented next."""
-        return []
+    def search(
+        self,
+        query_vector: np.ndarray,
+        top_k: int,
+        ef: Optional[int] = None,
+        **kwargs,
+    ) -> List[Tuple[int, float]]:
+        """
+        Search for the top-k approximate nearest neighbors.
+
+        Args:
+            query_vector: Query vector (1D numpy array)
+            top_k: Number of results to return
+            ef: Search width (higher = better recall, slower)
+            **kwargs: Additional parameters
+
+        Returns:
+            List of (vector_id, score) tuples sorted by relevance
+        """
+        if not self.nodes or self.entry_point is None:
+            return []
+
+        if ef is None:
+            ef = max(self.ef_search, top_k)
+        else:
+            ef = max(ef, top_k)
+
+        current_entry = [self.entry_point]
+
+        for layer in range(self.max_layer, 0, -1):
+            current_entry = self._search_layer(
+                query_vector, current_entry, num_closest=1, layer=layer,
+            )
+
+        candidates = self._search_layer(
+            query_vector, current_entry, num_closest=ef, layer=0,
+        )
+
+        results = []
+        for vec_id in candidates:
+            if vec_id in self.nodes:
+                dist = self._distance_to_query(vec_id, query_vector)
+                if self._is_similarity:
+                    score = 1.0 - dist
+                else:
+                    score = dist
+                results.append((vec_id, score))
+
+        if self._is_similarity:
+            results.sort(key=lambda x: x[1], reverse=True)
+        else:
+            results.sort(key=lambda x: x[1])
+
+        return results[:top_k]
 
     def delete(self, vector_id: int) -> bool:
         return False
