@@ -370,8 +370,35 @@ class HNSWIndex(BaseIndex):
 
         return results[:top_k]
 
+    def batch_insert(self, vector_ids: List[int]) -> None:
+        """Insert multiple vectors into the HNSW index."""
+        for i, vector_id in enumerate(vector_ids):
+            self.insert(vector_id)
+            if (i + 1) % 1000 == 0:
+                logger.info(f"HNSW batch insert progress: {i + 1}/{len(vector_ids)}")
+
     def delete(self, vector_id: int) -> bool:
-        return False
+        """Delete a vector from the HNSW index (soft delete)."""
+        if vector_id not in self.nodes:
+            return False
+
+        del self.nodes[vector_id]
+
+        if self.entry_point == vector_id:
+            self.entry_point = None
+            for node_id, node in self.nodes.items():
+                if node.layer == self.max_layer:
+                    self.entry_point = node_id
+                    break
+            if self.entry_point is None and self.max_layer > 0:
+                self.max_layer -= 1
+                for node_id, node in self.nodes.items():
+                    if node.layer == self.max_layer:
+                        self.entry_point = node_id
+                        break
+
+        logger.debug(f"Deleted vector {vector_id} from HNSW index")
+        return True
 
     def save(self, filepath: str) -> None:
         pass
@@ -380,7 +407,24 @@ class HNSWIndex(BaseIndex):
         pass
 
     def get_stats(self) -> Dict[str, Any]:
-        return {"num_nodes": len(self.nodes), "num_layers": self.max_layer + 1}
+        if not self.nodes:
+            return {
+                "num_nodes": 0, "num_layers": 0,
+                "avg_connections_per_node": 0.0,
+                "max_connections": self.M, "entry_point": None
+            }
+        total_connections = sum(
+            sum(len(neighbors) for neighbors in node.neighbors)
+            for node in self.nodes.values()
+        )
+        avg_connections = total_connections / len(self.nodes) if self.nodes else 0
+        return {
+            "num_nodes": len(self.nodes),
+            "num_layers": self.max_layer + 1,
+            "avg_connections_per_node": avg_connections,
+            "max_connections": self.M,
+            "entry_point": self.entry_point
+        }
 
     def __len__(self) -> int:
         return len(self.nodes)
