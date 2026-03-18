@@ -82,6 +82,7 @@ import heapq
 import random
 from typing import List, Tuple, Set, Optional, Dict, Any
 from dataclasses import dataclass, field
+import pickle
 from pathlib import Path
 
 from vectorflow.index.base import BaseIndex
@@ -401,10 +402,66 @@ class HNSWIndex(BaseIndex):
         return True
 
     def save(self, filepath: str) -> None:
-        pass
+        """Save the HNSW index to disk."""
+        save_path = Path(filepath)
+        save_path.parent.mkdir(parents=True, exist_ok=True)
+
+        index_data = {
+            "M": self.M, "M0": self.M0,
+            "ef_construction": self.ef_construction,
+            "ef_search": self.ef_search,
+            "metric": self.metric, "ml": self.ml,
+            "entry_point": self.entry_point,
+            "max_layer": self.max_layer,
+            "nodes": {
+                vid: {
+                    "vector_id": node.vector_id,
+                    "layer": node.layer,
+                    "neighbors": [list(s) for s in node.neighbors],
+                }
+                for vid, node in self.nodes.items()
+            },
+        }
+
+        with open(save_path, "wb") as f:
+            pickle.dump(index_data, f)
+        logger.info(f"Saved HNSW index ({len(self.nodes)} nodes) to {save_path}")
 
     def load(self, filepath: str) -> None:
-        pass
+        """Load the HNSW index from disk."""
+        load_path = Path(filepath)
+        if not load_path.exists():
+            raise FileNotFoundError(f"Index file not found: {load_path}")
+
+        with open(load_path, "rb") as f:
+            index_data = pickle.load(f)
+
+        self.M = index_data["M"]
+        self.M0 = index_data["M0"]
+        self.ef_construction = index_data["ef_construction"]
+        self.ef_search = index_data["ef_search"]
+        self.metric = index_data["metric"]
+        self.ml = index_data["ml"]
+        self.entry_point = index_data["entry_point"]
+        self.max_layer = index_data["max_layer"]
+
+        self.distance_fn = get_distance_function(self.metric, batch=False)
+        self._is_similarity = is_similarity_metric(self.metric)
+
+        self.nodes = {}
+        for vid_str, node_data in index_data["nodes"].items():
+            vid = int(vid_str) if isinstance(vid_str, str) else vid_str
+            node = HNSWNode(
+                vector_id=node_data["vector_id"],
+                layer=node_data["layer"],
+                neighbors=[set(s) for s in node_data["neighbors"]],
+            )
+            self.nodes[vid] = node
+
+        logger.info(
+            f"Loaded HNSW index ({len(self.nodes)} nodes, "
+            f"{self.max_layer + 1} layers) from {load_path}"
+        )
 
     def get_stats(self) -> Dict[str, Any]:
         if not self.nodes:
