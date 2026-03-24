@@ -302,6 +302,21 @@ class InsertVectorRequest(BaseModel):
         }
 
 
+
+
+class InsertVectorResponse(BaseModel):
+    """Response model for vector insertion."""
+    inserted: int = Field(description='Number of vectors inserted')
+    ids: List[str] = Field(description='List of inserted vector IDs')
+
+    class Config:
+        schema_extra = {
+            'example': {
+                'inserted': 2,
+                'ids': ['doc_1', 'doc_2']
+            }
+        }
+
 class VectorResponse(BaseModel):
     """
     Response model for vector operations.
@@ -365,10 +380,15 @@ class SearchRequest(BaseModel):
         include_vector: Return vector data in results
         include_metadata: Return metadata in results
     """
-    vector: List[float] = Field(
+    query_vector: List[float] = Field(
         ...,
         description="Query vector for similarity search",
         example=[0.1, 0.2, 0.3, 0.4]
+    )
+
+    vector: Optional[List[float]] = Field(
+        default=None,
+        description="Alias for query_vector (deprecated)",
     )
 
     top_k: int = Field(
@@ -447,6 +467,7 @@ class SearchResult(BaseModel):
     vector: Optional[List[float]] = None
     metadata: Optional[Dict[str, Any]] = None
     rank: Optional[int] = None
+    internal_id: Optional[int] = None
 
     class Config:
         schema_extra = {
@@ -475,7 +496,9 @@ class SearchResponse(BaseModel):
     """
     results: List[SearchResult] = Field(description="Search results sorted by relevance")
     total: int = Field(description="Number of results returned")
+    count: Optional[int] = Field(default=None, description="Alias for total")
     query_time_ms: float = Field(description="Search execution time in milliseconds")
+    search_time_ms: Optional[float] = Field(default=None, description="Alias for query_time_ms")
     metric: str = Field(description="Distance metric used")
 
     class Config:
