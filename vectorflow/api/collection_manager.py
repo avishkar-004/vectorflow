@@ -204,6 +204,14 @@ class VectorCollection:
         if not vectors:
             return {"inserted": 0, "ids": []}
 
+        # Validate dimension early to provide clear error message
+        for user_id, vector, metadata in vectors:
+            if not vector:
+                raise ValueError(
+                    f"Empty vector provided for '{user_id}'. "
+                    f"Expected dimension {self.dimension}."
+                )
+
         logger.info(f"Inserting {len(vectors)} vectors into collection '{self.name}'")
 
         # Step 1: Validate dimensions
