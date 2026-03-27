@@ -212,6 +212,53 @@ class WriteAheadLog:
         """Check if WAL needs checkpoint."""
         return self.get_size_mb() >= self.max_size_mb
 
+    def recover(self) -> list:
+        """
+        Recover uncommitted operations from WAL.
+
+        Recovery process:
+        1. Read all entries
+        2. Group by transaction ID
+        3. Find uncommitted transactions
+        4. Return entries that need to be replayed
+        """
+        entries = self.read_entries()
+        if not entries:
+            return []
+
+        # Group by transaction
+        transactions = {}
+        standalone_ops = []
+
+        for entry in entries:
+            if entry.txn_id:
+                if entry.txn_id not in transactions:
+                    transactions[entry.txn_id] = []
+                transactions[entry.txn_id].append(entry)
+            elif entry.op_type not in (OperationType.CHECKPOINT,):
+                standalone_ops.append(entry)
+
+        # Find committed and aborted transactions
+        committed = set()
+        aborted = set()
+        for txn_id, txn_entries in transactions.items():
+            for entry in txn_entries:
+                if entry.op_type == OperationType.COMMIT_TXN:
+                    committed.add(txn_id)
+                elif entry.op_type == OperationType.ABORT_TXN:
+                    aborted.add(txn_id)
+
+        # Collect entries to replay (committed but not yet applied)
+        replay_entries = []
+        for txn_id, txn_entries in transactions.items():
+            if txn_id in committed:
+                for entry in txn_entries:
+                    if entry.op_type in (OperationType.INSERT, OperationType.DELETE, OperationType.UPDATE):
+                        replay_entries.append(entry)
+
+        logger.info(f"Recovery: {len(replay_entries)} entries to replay from {len(committed)} committed transactions")
+        return replay_entries
+
     def close(self) -> None:
         """Close WAL file."""
         if self.file:
