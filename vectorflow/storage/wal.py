@@ -192,8 +192,20 @@ class WriteAheadLog:
                 try:
                     entry = WALEntry.from_json(line)
                     entries.append(entry)
+                except json.JSONDecodeError as e:
+                    logger.warning(
+                        f"Corrupted WAL entry at line {line_num}: invalid JSON. "
+                        f"Skipping entry ({len(line)} bytes)."
+                    )
+                    continue
+                except (KeyError, TypeError) as e:
+                    logger.warning(
+                        f"Malformed WAL entry at line {line_num}: {e}. "
+                        f"Entry may have been partially written during crash."
+                    )
+                    continue
                 except Exception as e:
-                    logger.error(f"Corrupted WAL entry at line {line_num}: {e}. Skipping...")
+                    logger.error(f"Unexpected error reading WAL line {line_num}: {e}. Skipping.")
                     continue
         return entries
 
