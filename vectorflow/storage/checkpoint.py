@@ -504,6 +504,11 @@ class Checkpoint:
                 logger.debug(f"Removing old checkpoint manifest: {manifest_path}")
                 manifest_path.unlink()
 
+            logger.info(
+                f"Cleaned up {len(old_manifests)} old checkpoints, "
+                f"keeping {self.keep_checkpoints} most recent"
+            )
+
     def get_latest_checkpoint(self) -> Optional[Dict[str, Any]]:
         """
         Get metadata of the most recent checkpoint.
