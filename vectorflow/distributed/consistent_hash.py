@@ -560,6 +560,28 @@ class ConsistentHash:
             "distribution": distribution
         }
 
+    def get_load_factor(self, server_name: str) -> float:
+        """
+        Calculate the load factor for a specific server.
+
+        Returns the ratio of keys that would map to this server
+        relative to a perfectly balanced distribution.
+
+        Args:
+            server_name: Server to check
+
+        Returns:
+            Load factor (1.0 = perfectly balanced)
+        """
+        if server_name not in self.servers or not self.servers:
+            return 0.0
+
+        distribution = self.get_distribution()
+        avg = sum(distribution.values()) / len(distribution) if distribution else 0
+        if avg == 0:
+            return 0.0
+        return distribution.get(server_name, 0) / avg
+
     def clear(self) -> None:
         """Clear all servers from the ring."""
         self.ring.clear()
