@@ -108,9 +108,17 @@ class ShardManager:
 
         Args:
             shard_id: Shard to remove
+
+        Raises:
+            ValueError: If shard not found
         """
         if shard_id not in self.shards:
             raise ValueError(f"Shard '{shard_id}' not found")
+
+        # Mark shard as draining before removal to prevent
+        # new queries from being routed to it
+        self.shards[shard_id]["status"] = "draining"
+        logger.info(f"Marking shard '{shard_id}' as draining")
 
         self.consistent_hash.remove_server(shard_id)
         del self.shards[shard_id]
@@ -131,6 +139,13 @@ class ShardManager:
     def get_all_shards(self) -> List[str]:
         """Get list of all shard IDs."""
         return list(self.shards.keys())
+
+    def get_active_shards(self) -> List[str]:
+        """Get list of active (non-draining) shard IDs."""
+        return [
+            shard_id for shard_id, meta in self.shards.items()
+            if meta.get("status") == "active"
+        ]
 
     def get_stats(self) -> Dict[str, Any]:
         """Get shard statistics."""
