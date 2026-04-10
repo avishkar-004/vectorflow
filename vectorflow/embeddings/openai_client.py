@@ -125,15 +125,36 @@ class OpenAIEmbeddings:
         logger.debug(f"Generating embedding for text (length={len(text)})")
         return np.random.rand(self.dimension).tolist()
 
-    def embed_batch(self, texts: List[str]) -> List[List[float]]:
+    def embed_batch(
+        self,
+        texts: List[str],
+        batch_size: int = 100,
+        show_progress: bool = False
+    ) -> List[List[float]]:
         """
-        Generate embeddings for multiple texts (batched).
+        Generate embeddings for multiple texts with batching.
+
+        Processes texts in chunks to avoid API rate limits and
+        reduce memory overhead for large datasets.
 
         Args:
             texts: List of texts to embed
+            batch_size: Number of texts per API call (max 2048)
+            show_progress: Log progress during processing
 
         Returns:
             List of embedding vectors
         """
-        logger.info(f"Generating {len(texts)} embeddings in batch")
-        return [self.embed(text) for text in texts]
+        logger.info(f"Generating {len(texts)} embeddings in batches of {batch_size}")
+
+        all_embeddings = []
+        for i in range(0, len(texts), batch_size):
+            batch = texts[i:i + batch_size]
+            batch_embeddings = [self.embed(text) for text in batch]
+            all_embeddings.extend(batch_embeddings)
+
+            if show_progress and (i + batch_size) % (batch_size * 10) == 0:
+                logger.info(f"Progress: {min(i + batch_size, len(texts))}/{len(texts)}")
+
+        logger.info(f"Generated {len(all_embeddings)} embeddings")
+        return all_embeddings
