@@ -10,7 +10,7 @@ readme = "README.md"
 requires-python = ">=3.11"
 license = {text = "MIT"}
 authors = [
-    {name = "Your Name", email = "your.email@example.com"}
+    {name = "Avishkar Pawar", email = "avishkarpawar004@gmail.com"}
 ]
 keywords = ["vector-database", "similarity-search", "embeddings", "AI", "RAG"]
 classifiers = [
